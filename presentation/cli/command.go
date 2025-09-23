@@ -61,7 +61,7 @@ func NewRootCommand() *cobra.Command {
 }
 
 func runAnalysis(config Config) error {
-	// Initialize repositories - use optimized version for better performance
+	// Initialize repositories - use optimized implementation
 	baseGitRepo := gitrepo.NewOptimizedGitRepository()
 	if err := baseGitRepo.Open(config.RepoPath); err != nil {
 		return fmt.Errorf("failed to open repository: %w", err)

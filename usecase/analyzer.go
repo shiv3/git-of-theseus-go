@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/git-of-theseus-go/domain/entity"
@@ -262,6 +263,16 @@ func (a *Analyzer) backtrackBranch(commits []*entity.Commit) []*entity.Commit {
 }
 
 func (a *Analyzer) discoverEntries(commits []*entity.Commit) ([][]entity.CommitEntry, error) {
+	// For small number of commits, use sequential
+	if len(commits) <= 2 {
+		return a.discoverEntriesSequential(commits)
+	}
+
+	// For more commits, use careful parallel processing
+	return a.discoverEntriesParallel(commits)
+}
+
+func (a *Analyzer) discoverEntriesSequential(commits []*entity.Commit) ([][]entity.CommitEntry, error) {
 	entries := make([][]entity.CommitEntry, len(commits))
 
 	for i, commit := range commits {
@@ -279,6 +290,84 @@ func (a *Analyzer) discoverEntries(commits []*entity.Commit) ([][]entity.CommitE
 		entries[i] = filtered
 
 		a.progress.UpdateProgress(i + 1)
+	}
+
+	return entries, nil
+}
+
+func (a *Analyzer) discoverEntriesParallel(commits []*entity.Commit) ([][]entity.CommitEntry, error) {
+	entries := make([][]entity.CommitEntry, len(commits))
+
+	type workItem struct {
+		index  int
+		commit *entity.Commit
+	}
+
+	type result struct {
+		index   int
+		entries []entity.CommitEntry
+		err     error
+	}
+
+	jobs := make(chan workItem, len(commits))
+	results := make(chan result, len(commits))
+
+	// Limit to 2 workers to avoid overwhelming git operations
+	numWorkers := 2
+	if len(commits) == 1 {
+		numWorkers = 1
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for item := range jobs {
+				commitEntries, err := a.gitRepo.GetTreeEntries(item.commit.Hash)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: Failed to get tree for commit %s: %v\n", item.commit.Hash[:8], err)
+					results <- result{
+						index:   item.index,
+						entries: []entity.CommitEntry{},
+						err:     nil, // Don't propagate error
+					}
+					continue
+				}
+
+				filtered := a.filterEntries(commitEntries)
+				results <- result{
+					index:   item.index,
+					entries: filtered,
+					err:     nil,
+				}
+			}
+		}()
+	}
+
+	// Send jobs
+	go func() {
+		for i, commit := range commits {
+			jobs <- workItem{index: i, commit: commit}
+		}
+		close(jobs)
+	}()
+
+	// Close results when workers are done
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	// Collect results
+	processed := 0
+	for r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		entries[r.index] = r.entries
+		processed++
+		a.progress.UpdateProgress(processed)
 	}
 
 	return entries, nil

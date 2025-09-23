@@ -55,3 +55,27 @@ func (o *OptimizedGitRepository) GetFileList(commitHash string) ([]string, error
 	files := strings.Split(strings.TrimSpace(string(output)), "\n")
 	return files, nil
 }
+
+// GetTreeEntries optimized version using native git
+func (o *OptimizedGitRepository) GetTreeEntries(commitHash string) ([]entity.CommitEntry, error) {
+	// Try native git first for better performance
+	if _, err := exec.LookPath("git"); err == nil {
+		files, err := o.GetFileList(commitHash)
+		if err == nil {
+			entries := make([]entity.CommitEntry, 0, len(files))
+			for _, file := range files {
+				if file != "" { // Skip empty lines
+					entries = append(entries, entity.CommitEntry{
+						Path: file,
+						Hash: "", // We don't need file hash for tree discovery
+					})
+				}
+			}
+			return entries, nil
+		}
+		// If native git fails, fallback to go-git
+	}
+
+	// Fallback to go-git implementation
+	return o.gitRepository.GetTreeEntries(commitHash)
+}
