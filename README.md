@@ -211,7 +211,7 @@ This Go implementation maintains compatibility with the original Python version 
 
 ## License
 
-MIT License
+Apache License 2.0
 
 ## Acknowledgments
 
